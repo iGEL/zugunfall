@@ -2,7 +2,6 @@
   (:require ["fs/promises" :as fs]
             [bot.http :as http]
             [bot.pdf :as pdf]
-            [bot.report :as bot]
             [clojure.string :as str]))
 
 (defn json [value]
@@ -17,6 +16,26 @@
       (.catch (fn [error]
                 (if (= "ENOENT" (.-code error)) nil (throw error))))))
 
+(defn pdf-buffer? [buffer]
+  (= "%PDF-" (.toString (.subarray buffer 0 5) "ascii")))
+
+(defn cached-pdf+ [uri path]
+  (-> (fs/readFile path)
+      (.catch (fn [error] (if (= "ENOENT" (.-code error)) nil (throw error))))
+      (.then (fn [buffer]
+               (when-not (and buffer (pdf-buffer? buffer))
+                 (-> (http/raw-request+ uri {:method "GET"})
+                     (.then (fn [response]
+                              (when-not (.-ok response)
+                                (throw (ex-info "Could not download report PDF" {:uri uri :status (.-status response)})))
+                              (.arrayBuffer response)))
+                     (.then (fn [data]
+                              (let [buffer (js/Buffer.from data)]
+                                (when-not (pdf-buffer? buffer)
+                                  (throw (ex-info "BEU download is not a PDF" {:uri uri})))
+                                (fs/writeFile (str path ".tmp") buffer))))
+                     (.then #(fs/rename (str path ".tmp") path))))))))
+
 (defn prepare-pdf+ [report directory]
   (-> (fs/mkdir directory #js {:recursive true})
       (.then (fn []
@@ -24,16 +43,10 @@
                  (-> (fs/copyFile (:pdf-path report) (str directory "/report.pdf"))
                      (.then #(assoc report :pdf-path (str directory "/report.pdf"))))
                  (let [path (str directory "/report.pdf")]
-                   (-> (http/raw-request+ (:report-pdf-uri report) {:method "GET"})
-                       (.then (fn [response]
-                                (when-not (.-ok response)
-                                  (throw (ex-info "Could not download report PDF" {})))
-                                (.arrayBuffer response)))
-                       (.then #(fs/writeFile path (js/Buffer.from %)))
+                   (-> (cached-pdf+ (:report-pdf-uri report) path)
                        (.then #(assoc report :pdf-path path)))))))
       (.then pdf/add-page-count+)
-      (.then pdf/add-text-content+)
-      (.then bot/add-post)))
+      (.then pdf/add-text-content+)))
 
 (defn selected-pages [report selections]
   ;; Only the visual description comes from the model; retain every character of extracted text.

@@ -53,14 +53,18 @@
           (throw (ex-info "Use either --url or --manifest" {})))
         opts))))
 
-(defn validate-report [report]
-  (when-not (and (re-matches #"\[id:[a-zA-Z0-9_-]{10}\]" (or (:report-id report) ""))
-                 (every? #(and (string? %) (not (str/blank? %)))
-                         ((juxt :report-type :event-type :event-date :event-location :report-date) report))
-                 (every? #(and (string? %) (re-matches #"https?://\S+" %))
-                         ((juxt :report-overview-uri :report-pdf-uri) report)))
-    (throw (ex-info "Invalid report metadata; see the README manifest example" {})))
-  report)
+(defn validate-report
+  ([report] (validate-report report false))
+  ([report allow-pdf-date?]
+   (when-not (and (re-matches #"\[id:[a-zA-Z0-9_-]{10}\]" (or (:report-id report) ""))
+                  (every? #(and (string? %) (not (str/blank? %)))
+                          ((juxt :report-type :event-type :event-location :report-date) report))
+                  (or (and allow-pdf-date? (nil? (:event-date report)))
+                      (not (str/blank? (:event-date report))))
+                  (every? #(and (string? %) (re-matches #"https?://\S+" %))
+                          ((juxt :report-overview-uri :report-pdf-uri) report)))
+     (throw (ex-info "Invalid report metadata; see the README manifest example" {})))
+   report))
 
 (defn reports+ [{:keys [manifest count url]}]
   (cond
@@ -72,13 +76,11 @@
                    (when-not (vector? reports)
                      (throw (ex-info "Manifest must be a JSON array" {})))
                    (mapv validate-report (take count reports))))))
-    :else (-> (js/Promise.all [(beu/fetch-reports+ "Untersuchungsbericht")
-                               (beu/fetch-reports+ "Zwischenbericht")])
-              (.then #(->> % (mapcat identity)
+    :else (-> (beu/discover-reports+)
+              (.then #(->> %
                            (sort-by (fn [report] (date/german->iso (:report-date report))))
                            reverse (take count)))
-              (.then beu/fetch-reports-details+)
-              (.then #(mapv validate-report %)))))
+              (.then #(mapv (fn [report] (validate-report report true)) %)))))
 
 (def json preview/json)
 (def write-json+ preview/write-json+)

@@ -56,14 +56,14 @@ npm run exec
 # Set ENV=prod only when you want to actually publish.
 ```
 
-Normal runs still read social-network accounts and refresh the Bluesky token even
+Eligible runs still read social-network accounts and refresh the Bluesky token even
 outside production, but upload images and publish statuses only with `ENV=prod`.
 AI requests can incur charges in either mode. No-new-report runs make no AI requests.
 Reports are prepared sequentially, and all drafts must pass validation before any
 media upload or publishing begins. Preparation failure aborts the run with exit
 status 1; it does not silently fall back to the old template. Already-published
 reports remain skipped independently on each platform. Network failures during
-publishing can still leave a report posted to only one platform; the next run uses
+publishing can still leave a report posted to only one platform; the next eligible run uses
 the existing report IDs to retry only the missing platform.
 
 Publishing writes `reports/ai-preview/<report-id>/source-cache-*.json`, keyed by
@@ -259,6 +259,8 @@ repair works and its coverage limits.
 
 The bot can be configured by environment variables:
 
+* `BEU_FORCE_DISCOVERY` Set to `1` for a single manual run to bypass the six-hour discovery interval and force both report lists to refresh. HTTP spacing and CAPTCHA cooldown still apply. Leave unset for scheduled runs.
+* `HTTP_USER_AGENT` User-Agent for all HTTP requests, including BEU pages and PDFs, Mastodon, Bluesky, and OpenAI. Defaults to `zugunfall/0.0.1 (+https://github.com/iGEL/zugunfall)` when unset or blank. Individual requests can explicitly override it.
 * `BSKY_BASE_URI` This is the base URI of the Bluesky instance including the protocol, defaults to `https://bsky.social`
 * `BSKY_TOKEN_FILE` Name of the token file to use, defaults to `bsky.token`
 * `OPENAI_API_KEY` OpenAI API key; required for uncached AI drafts. PDFs, extracted text, and metadata are sent to the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/file-inputs/).
@@ -268,6 +270,20 @@ The bot can be configured by environment variables:
 * `MASTO_ACCESS_TOKEN` The access token for using the Mastodon API
 * `MASTO_VISIBILITY` The visibility of toots to publish, see [Mastodon API docs](https://docs.joinmastodon.org/methods/statuses/#form-data-parameters). Defaults to `unlisted`, you might want `public`.
 * `ENV` Posts are published only when this is set to `prod`. Defaults to `dev`.
+
+For an identifiable bot, set `HTTP_USER_AGENT` to the application name and version,
+a public project URL explaining what it does, and a monitored contact URL or email.
+For example (replace the contact address before use):
+
+```sh
+export HTTP_USER_AGENT='zugunfall/0.0.1 (+https://github.com/iGEL/zugunfall; contact: bot-operator@example.org)'
+```
+
+The Docker setup command above forwards this exported value into the container.
+Use public contact details: every destination server can see this header. Identify
+the bot honestly rather than impersonating a browser or another crawler, and
+respect site access rules and request spacing. An identifying User-Agent does not
+guarantee allowlisting or exemption from CAPTCHA challenges.
 
 ## Creating the Mastodon API application & retrieving the access token
 

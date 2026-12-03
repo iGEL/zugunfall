@@ -52,6 +52,24 @@
                                       :text (string/trim text)})
                                    results))))))
 
+(defn cover-event-date [text]
+  (let [matches (re-seq #"(?im)^\s*Datum\s*:?\s*(\d{2})\.(\d{2})\.(\d{4})\b" (or text ""))
+        [_ day month year] (first matches)
+        parsed (when year (js/Date. (js/Date.UTC (js/Number year) (dec (js/Number month)) (js/Number day))))]
+    (when-not (and (= 1 (count matches)) parsed
+                   (= (js/Number year) (.getUTCFullYear parsed))
+                   (= (js/Number month) (inc (.getUTCMonth parsed)))
+                   (= (js/Number day) (.getUTCDate parsed)))
+      (throw (ex-info "Could not extract an unambiguous valid Datum from PDF page 1" {})))
+    (str day "." month "." year)))
+
+(defn add-event-date [report]
+  ;; Explicit dates in preview manifests remain supported. List discovery leaves
+  ;; the date absent, so production reads the labelled date on the PDF cover.
+  (if (:event-date report)
+    report
+    (assoc report :event-date (cover-event-date (:text (first (filter #(= 1 (:page %)) (:pages report))))))))
+
 (defn select-interesting-pages+ [{:keys [pages page-count] :as report}]
   (assoc report
          :interesting-pages

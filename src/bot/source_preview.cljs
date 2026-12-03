@@ -4,6 +4,7 @@
             [bot.image-selection :as images]
             [bot.pdf :as pdf]
             [bot.post-draft :as draft]
+            [bot.report :as report]
             [bot.report-preview :as preview]
             [bot.sha1 :as sha1]
             [bot.source-sections :as sections]
@@ -42,7 +43,9 @@
 
 (defn prepare+ [report directory]
   (-> (preview/prepare-pdf+ report directory)
-      (.then #(repair+ % directory))))
+      (.then #(repair+ % directory))
+      (.then pdf/add-event-date)
+      (.then report/add-post)))
 
 (defn text-plan
   ([report limits] (text-plan report limits false))

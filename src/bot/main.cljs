@@ -35,8 +35,8 @@
 (def capitalized-tag report/capitalized-tag)
 (def add-post report/add-post)
 
-(defn oldest-reports-to-post [[newest-ids-on-masto newest-ids-on-bsky final-reports intermediate-reports]]
-  (->> (concat final-reports intermediate-reports)
+(defn oldest-reports-to-post [[newest-ids-on-masto newest-ids-on-bsky reports]]
+  (->> reports
        (sort-by #(-> % :report-date date/german->iso))
        (reduce (fn [prev {:keys [report-id] :as report}]
                  (let [post-to-masto? (and (-> newest-ids-on-masto (contains? report-id) not)
@@ -99,15 +99,16 @@
         (log (str "ENV is " env ", not prod. Publishing post is disabled."))))))
 
 (defn run+ []
-  (-> (js/Promise.all [(newest-report-ids-on-masto+)
-                       (newest-report-ids-on-bsky+)
-                       (beu/fetch-reports+ "Untersuchungsbericht")
-                       (beu/fetch-reports+ "Zwischenbericht")])
-      (.then oldest-reports-to-post)
-      (.then #(take 2 %))
-      (.then beu/fetch-reports-details+)
-      (.then prepare-reports+)
-      (.then publish-reports+)))
+  (-> (beu/discover-reports+)
+      (.then (fn [reports]
+               (when (some? reports)
+                 (-> (js/Promise.all [(newest-report-ids-on-masto+)
+                                      (newest-report-ids-on-bsky+)
+                                      reports])
+                     (.then oldest-reports-to-post)
+                     (.then #(take 2 %))
+                     (.then prepare-reports+)
+                     (.then publish-reports+)))))))
 
 (defn ^:export main []
   (-> (run+)

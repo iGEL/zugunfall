@@ -1,14 +1,19 @@
 (ns bot.dry-run-test
   (:require ["fs/promises" :as fs]
+            ["node-fetch" :as node-fetch]
             [bot.ai :as ai]
             [bot.image-selection :as images]
             [bot.image-focus :as focus]
             [bot.beu :as beu]
+            [bot.beu-access :as beu-access]
+            [bot.pdf :as pdf]
             [bot.bsky :as bsky]
+            [bot.http :as http]
             [bot.dry-run :as dry]
             [bot.main :as bot]
             [bot.mastodon :as mastodon]
             [bot.post-draft :as draft]
+            [bot.report-preview :as preview]
             [bot.source-sections :as sections]
             [bot.source-preview :as source-preview]
             [cljs.test :as test :refer-macros [async deftest is testing]]
@@ -27,6 +32,280 @@
    :pages [{:page 1 :reason "Anschauliche Skizze" :image-description ""}]
    :evidence [{:page 1 :claim "Ein Zug entgleiste in Teststadt."
                :quote "Ein Zug entgleiste in Teststadt."}]})
+
+(def test-feed "<?xml version='1.0'?><rss version='2.0'><channel><title>BEU</title><item><title>Report</title><link>https://example.org/news</link></item></channel></rss>")
+
+(deftest pdf-cover-dates
+  (doseq [text ["Datum: 19.09.2025" "Datum\n\n19.09.2025" "Datum:\n19.09.2025\nStand: 01.01.2026"]]
+    (is (= "19.09.2025" (pdf/cover-event-date text))))
+  (is (= "29.02.2024" (pdf/cover-event-date "Datum: 29.02.2024")))
+  (doseq [text ["Stand: 01.01.2026" "Datum: 31.02.2025" "Datum: 29.02.2025"
+                "Datum: 00.12.2025" "Datum: 19.13.2025" "Datum: 19.09.2025\nDatum: 20.09.2025"]]
+    (is (thrown? js/Error (pdf/cover-event-date text))))
+  (is (thrown? js/Error (pdf/add-event-date {:pages [{:page 2 :text "Datum: 19.09.2025"}]})))
+  (is (= "19.09.2025" (:event-date (pdf/add-event-date {:pages [{:page 1 :text "Datum: 19.09.2025"}]})))))
+
+(deftest captured-pdf-cover-dates
+  (async done
+         (-> (js/Promise.all [(fs/readFile "test/fixtures/beu/final-cover.txt" "utf8")
+                              (fs/readFile "test/fixtures/beu/interim-cover.txt" "utf8")])
+             (.then (fn [covers]
+                      (is (= ["11.02.2025" "19.09.2025"] (mapv pdf/cover-event-date covers)))))
+             (.catch (fn [error] (is false (str error))))
+             (.finally done))))
+
+(deftest beu-request-spacing-and-captcha-cooldown
+  (async done
+         (let [originals [beu-access/state-file beu-access/now beu-access/sleep+]
+               root (atom nil) clock (atom 100000000) requests (atom [])
+               request (fn [] (swap! requests conj @clock) (js/Promise.resolve :ok))]
+           (set! beu-access/now #(deref clock))
+           (set! beu-access/sleep+ (fn [ms] (swap! clock + ms) (js/Promise.resolve nil)))
+           (-> (fs/mkdtemp "/tmp/zugunfall-beu-access-")
+               (.then (fn [directory]
+                        (reset! root directory)
+                        (set! beu-access/state-file (str directory "/state.json"))
+                        (js/Promise.all [(beu-access/schedule+ request) (beu-access/schedule+ request)])))
+               (.then (fn [_]
+                        (is (= [100000000 (+ 100000000 beu-access/spacing-ms)] @requests))
+                   ;; Simulate a process restart: the on-disk timestamp still applies.
+                        (reset! beu-access/queue (js/Promise.resolve nil))
+                        (beu-access/schedule+ request)))
+               (.then (fn [_]
+                        (is (= (+ 100000000 (* 2 beu-access/spacing-ms)) (last @requests)))
+                        (let [blocked (beu-access/schedule+ #(js/Promise.reject (ex-info "CAPTCHA" {:type :beu-captcha})))
+                              queued (beu-access/schedule+ request)]
+                          (js/Promise.all
+                           [(.catch blocked (fn [error] (is (= :beu-captcha (:type (ex-data error))))))
+                            (.then queued (fn [_] (is false "Queued request must not execute after CAPTCHA"))
+                                   (fn [error] (is (= :beu-cooldown (:type (ex-data error))))))]))))
+               (.then (fn [_]
+                        (is (= 3 (count @requests)))
+                        (reset! beu-access/queue (js/Promise.resolve nil))
+                        (-> (beu-access/schedule+ request)
+                            (.then (fn [_] (is false "CAPTCHA cooldown must survive restart")))
+                            (.catch (fn [error] (is (= :beu-cooldown (:type (ex-data error)))))))))
+               (.then (fn [_]
+                        (swap! clock + beu-access/captcha-cooldown-ms)
+                        (beu-access/schedule+ request)))
+               (.then (fn [_] (is (= 4 (count @requests)))))
+               (.catch (fn [error] (is false (str "BEU request scheduling: " (.-stack error)))))
+               (.finally (fn []
+                           (let [[file now sleep] originals]
+                             (set! beu-access/state-file file)
+                             (set! beu-access/now now)
+                             (set! beu-access/sleep+ sleep)
+                             (reset! beu-access/queue (js/Promise.resolve nil)))
+                           (done)))))))
+
+(deftest http-user-agent
+  (let [original (.. js/process -env -HTTP_USER_AGENT)]
+    (try
+      (js-delete (.-env js/process) "HTTP_USER_AGENT")
+      (is (= http/default-user-agent (.get (.-headers (http/request-options {})) "user-agent")))
+      (set! (.. js/process -env -HTTP_USER_AGENT) "  ")
+      (is (= http/default-user-agent (.get (.-headers (http/request-options {})) "user-agent")))
+      (set! (.. js/process -env -HTTP_USER_AGENT) "  Zugunfall-test/1.0 (+https://example.org/bot)  ")
+      (doseq [opts [{:method "POST" :body "payload"
+                     :headers {:authorization "Bearer test" :content-type "application/json"}}
+                    #js {:method "POST" :body "payload"
+                         :headers #js {"authorization" "Bearer test" "content-type" "application/json"}}]]
+        (let [options (http/request-options opts)
+              headers (.-headers options)]
+          (is (= "Zugunfall-test/1.0 (+https://example.org/bot)" (.get headers "user-agent")))
+          (is (= "Bearer test" (.get headers "authorization")))
+          (is (= "application/json" (.get headers "content-type")))
+          (is (= "POST" (.-method options)))
+          (is (= "payload" (.-body options)))))
+      (doseq [headers [{:user-agent "Explicit/1.0"}
+                       {"User-Agent" "Explicit/1.0"}
+                       #js {"uSeR-aGeNt" "Explicit/1.0"}
+                       (node-fetch/Headers. #js {"User-Agent" "Explicit/1.0"})]]
+        (is (= "Explicit/1.0"
+               (.get (.-headers (http/request-options {:headers headers})) "user-agent"))))
+      (finally
+        (if (nil? original)
+          (js-delete (.-env js/process) "HTTP_USER_AGENT")
+          (set! (.. js/process -env -HTTP_USER_AGENT) original))))))
+
+(deftest discovery-cooldown-skips-publishing-pipeline
+  (async done
+         (let [originals [beu/discover-reports+ bot/newest-report-ids-on-masto+ bot/newest-report-ids-on-bsky+]]
+           (set! beu/discover-reports+ (fn ([] (js/Promise.resolve nil)) ([_ _] (throw (js/Error. "Unexpected discovery")))
+                                         ([_ _ _] (throw (js/Error. "Unexpected discovery")))))
+           (set! bot/newest-report-ids-on-masto+ (fn [] (throw (js/Error. "Mastodon must not be accessed during cooldown"))))
+           (set! bot/newest-report-ids-on-bsky+ (fn [] (throw (js/Error. "Bluesky must not be accessed during cooldown"))))
+           (-> (bot/run+)
+               (.then (fn [value] (is (nil? value))))
+               (.catch (fn [error] (is false (str error))))
+               (.finally (fn []
+                           (let [[discover masto bsky] originals]
+                             (set! beu/discover-reports+ discover)
+                             (set! bot/newest-report-ids-on-masto+ masto)
+                             (set! bot/newest-report-ids-on-bsky+ bsky))
+                           (done)))))))
+
+(deftest captured-beu-captcha
+  (async done
+         (-> (js/Promise.all [(fs/readFile "test/fixtures/beu/fortiadc-index.html" "utf8")
+                              (fs/readFile "test/fixtures/beu/fortiadc-iframe.html" "utf8")])
+             (.then
+              (fn [bodies]
+                (let [base {:uri beu/feed-uri :final-uri beu/feed-uri :status 200}
+                      rejection (fn [response]
+                                  (try (http/ensure-no-beu-captcha response) nil
+                                       (catch :default error error)))]
+                  (doseq [uri (concat [beu/feed-uri
+                                       "https://www.eisenbahn-unfalluntersuchung.de/report.html"
+                                       "https://www.eisenbahn-unfalluntersuchung.de/report.pdf"]
+                                      (vals beu/report-type-uri))
+                          body bodies
+                          status [200 403 503]
+                          :when (http/beu-uri? uri)]
+                    (let [error (rejection (assoc base :uri uri :body body :status status))]
+                      (is (= :beu-captcha (:type (ex-data error))))
+                      (is (= "fortiadc-html" (:evidence (ex-data error))))
+                      (is (not (contains? (ex-data error) :body)))))
+                  (is (= "redirect-url"
+                         (:evidence (ex-data (rejection
+                                              (assoc base :final-uri "https://www.eisenbahn-unfalluntersuchung.de/fortiadc_captcha/index.html"))))))
+                  (is (= "location-header"
+                         (:evidence (ex-data (rejection
+                                              (assoc base :status 302 :headers {:location ["/fortiadc_captcha/index.html"]}))))))
+                  (doseq [body [test-feed "<html><title>BEU</title><p>CAPTCHA mentioned in a report</p></html>"
+                                "%PDF-1.7"]]
+                    (let [response (assoc base :body body)]
+                      (is (= response (http/ensure-no-beu-captcha response)))))
+                  (doseq [uri ["https://example.org" "https://www.eisenbahn-unfalluntersuchung.de.example.org/"
+                               "https://www.eisenbahn-unfalluntersuchung.de@example.org/"]]
+                    (let [response (assoc base :uri uri :body (first bodies))]
+                      (is (= response (http/ensure-no-beu-captcha response))))))))
+             (.catch (fn [error] (is false (str "CAPTCHA fixture test failed: " (.-stack error)))))
+             (.finally done))))
+
+(deftest captcha-response-streams
+  (async done
+         (let [uri beu/feed-uri
+               html (str "<html>" (apply str (repeat 100000 "x")) "</html>")
+               response (fn [body content-type url]
+                          (node-fetch/Response. body #js {:status 200 :url url :counter 1
+                                                          :headers #js {"content-type" content-type}}))]
+           (-> (js/Promise.resolve)
+               (.then (fn [] (http/check-beu-response+ uri (response html "text/html" uri))))
+               (.then (fn [checked]
+                        (is (= uri (.-url checked)))
+                        (is (.-redirected checked))
+                        (is (= 200 (.-status checked)))
+                        (.text checked)))
+               (.then (fn [body]
+                        (is (= html body) "Large ordinary HTML remains readable")
+                        (-> (js/Promise.resolve)
+                            (.then (fn [] (http/check-beu-response+ uri (response "<iframe src='fortiadc_captcha_iframe.html'></iframe>" "text/html" uri))))
+                            (.then (fn [_] (is false "Inline challenge must reject")))
+                            (.catch (fn [error] (is (= :beu-captcha (:type (ex-data error)))))))))
+               (.then (fn []
+                        (let [pdf (response "%PDF-1.7" "application/pdf" uri)]
+                          (is (identical? pdf (http/check-beu-response+ uri pdf)))
+                          (.text pdf))))
+               (.then (fn [body]
+                        (is (= "%PDF-1.7" body))
+                        (is (thrown? js/Error
+                                     (http/check-beu-response+ uri (response "" "text/html" "https://www.eisenbahn-unfalluntersuchung.de/fortiadc_captcha/index.html"))))))
+               (.catch (fn [error] (is false (str "Response stream test failed: " (.-stack error)))))
+               (.finally done)))))
+
+(deftest rss-and-unexpected-pages
+  (is (string? (beu/feed-fingerprint {:body test-feed})))
+  (is (not= (beu/feed-fingerprint {:body test-feed})
+            (beu/feed-fingerprint {:body (str/replace test-feed "/news" "/new-news")})))
+  (doseq [body ["<html><title>CAPTCHA</title></html>"
+                "<rss><channel><title>BEU</title></channel></rss>"
+                (str/replace test-feed "</rss>" "")]]
+    (is (thrown? js/Error (beu/feed-fingerprint {:body body}))))
+  (is (thrown? js/Error (doall (beu/extract-search-results "Untersuchungsbericht"
+                                                           {:body "<html>CAPTCHA</html>"})))))
+
+(deftest rss-discovery-cache-and-retries
+  (async done
+         (let [original-get http/get+ original-fetch beu/fetch-reports+
+               root (atom nil) body (atom test-feed) calls (atom []) fail? (atom false)
+               interval beu/check-interval-ms start 100000000
+               discover (fn [tick & [force?]]
+                          (reset! calls [])
+                          (beu/discover-reports+ (str @root "/cache.json") (+ start (* tick interval)) (boolean force?)))
+               cached #(beu/read-discovery-cache+ (str @root "/cache.json"))]
+           (set! http/get+ (fn
+                             ([url]
+                              (is (= beu/feed-uri url))
+                              (swap! calls conj :rss)
+                              (js/Promise.resolve {:ok? true :status 200 :body @body}))
+                             ([_ _] (throw (js/Error. "Unexpected two-argument GET")))))
+           (set! beu/fetch-reports+
+                 (fn [report-type]
+                   (swap! calls conj report-type)
+                   (if (and @fail? (= report-type "Zwischenbericht"))
+                     (js/Promise.reject (js/Error. "Blocked list"))
+                     (js/Promise.resolve [(assoc report :report-type report-type)]))))
+           (-> (fs/mkdtemp "/tmp/zugunfall-rss-test-")
+               (.then (fn [directory] (reset! root directory) (discover 0)))
+               (.then (fn [reports]
+                        (is (= 2 (count reports)))
+                        (is (= [:rss "Untersuchungsbericht" "Zwischenbericht"] @calls))
+                        (cached)))
+               (.then (fn [cache]
+                        (is (= [{:title "Report" :link "https://example.org/news"}] (:feed-entries cache)))
+                        (is (= 1 (count (:feed-history cache))))
+                        (discover 0.5)))
+               (.then (fn [reports]
+                        (is (nil? reports))
+                        (is (empty? @calls) "Persisted cooldown skips all network access")
+                        (discover 1)))
+               (.then (fn [reports]
+                        (is (= 2 (count reports)))
+                        (is (= [:rss] @calls))
+                        (discover 5)))
+               (.then (fn [_]
+                        (is (= [:rss] @calls) "Unchanged feed never triggers daily list reconciliation")
+                        (reset! body (str/replace test-feed "Report" "New report"))
+                        (reset! fail? true)
+                        (-> (discover 6)
+                            (.then (fn [_] (is false "A failed list must reject discovery")))
+                            (.catch (fn [error] (is (= "Blocked list" (.-message error))))))))
+               (.then (fn [_] (cached)))
+               (.then (fn [cache]
+                        (is (= (beu/feed-fingerprint {:body test-feed}) (:feed-fingerprint cache)))
+                        (is (= 1 (count (:feed-history cache))) "Failed lists do not commit a new feed signal")
+                        (is (= (+ start (* 6 interval)) (:last-attempt-at cache)))
+                        (discover 6.5)))
+               (.then (fn [_]
+                        (is (empty? @calls) "A failed attempt also starts the cooldown")
+                        (reset! fail? false)
+                        (discover 7)))
+               (.then (fn [_]
+                        (is (= [:rss "Untersuchungsbericht" "Zwischenbericht"] @calls) "Retry refreshes both lists")
+                        (cached)))
+               (.then (fn [cache]
+                        (is (= 2 (count (:feed-history cache))))
+                        (is (= "New report" (-> cache :feed-entries first :title)))
+                        (reset! body "<html>CAPTCHA</html>")
+                        (-> (discover 8)
+                            (.then (fn [_] (is false "Invalid RSS must reject discovery")))
+                            (.catch (fn [error] (is (str/includes? (.-message error) "Unexpected BEU RSS")))))))
+               (.then (fn [_]
+                        (is (= [:rss] @calls) "Invalid RSS never triggers list requests")
+                        (discover 8.5)))
+               (.then (fn [_]
+                        (is (empty? @calls))
+                        (reset! body (str/replace test-feed "Report" "New report"))
+                        (discover 9)))
+               (.then (fn [_]
+                        (is (= [:rss] @calls) "Invalid RSS preserved the last successful discovery")
+                        (discover 9.1 true)))
+               (.then (fn [_]
+                        (is (= [:rss "Untersuchungsbericht" "Zwischenbericht"] @calls) "Force bypasses the interval and refreshes lists")
+                        (is (beu/check-due? {:last-attempt-at 100} 99 false) "Clock rollback permits recovery")))
+               (.catch (fn [error] (is false (str "RSS discovery failed: " (.-stack error)))))
+               (.finally (fn [] (set! http/get+ original-get) (set! beu/fetch-reports+ original-fetch) (done)))))))
 
 (deftest report-url-and-original-sections
   (let [url "https://www.eisenbahn-unfalluntersuchung.de/SharedDocs/Downloads/BEU/Zwischenberichte/2025/example.html"
@@ -174,6 +453,41 @@
 
 (def source-report
   (assoc report :pages [{:page 1 :text "1.1 Kurzbeschreibung des Ereignisses\nEin Zug entgleiste in Teststadt.\n1.2 Folgen\nNiemand wurde verletzt.\n1.3 Ursachen\nAndere Details."}]))
+
+(deftest pdf-date-preparation-and-download-cache
+  (async done
+         (let [original http/raw-request+ root (atom nil) requests (atom 0)
+               contents (sample-pdf ["Stand: 02.01.2026" "Datum:" "01.01.2026"
+                                     "1.1 Kurzbeschreibung des Ereignisses" "Ein Zug entgleiste in Teststadt."])]
+           (set! http/raw-request+
+                 (fn
+                   ([_] (throw (js/Error. "Unexpected PDF request")))
+                   ([_ _]
+                    (swap! requests inc)
+                    (js/Promise.resolve (node-fetch/Response. contents #js {:status 200})))))
+           (-> (fs/mkdtemp "/tmp/zugunfall-cover-date-")
+               (.then (fn [directory]
+                        (reset! root directory)
+                        (source-preview/prepare+ (dissoc report :event-date) directory)))
+               (.then (fn [prepared]
+                        (is (= "01.01.2026" (:event-date prepared)))
+                        (is (= (ai/headline report) (-> prepared :post :title)))
+                        (is (= 1 @requests))
+                        (source-preview/prepare+ (dissoc report :event-date) @root)))
+               (.then (fn [prepared]
+                        (is (= "01.01.2026" (:event-date prepared)))
+                        (is (= 1 @requests) "Retry uses the cached PDF without a network request")
+                        (fs/writeFile (str @root "/invalid.pdf") "old HTML CAPTCHA")))
+               (.then (fn [_]
+                        (set! http/raw-request+
+                              (fn
+                                ([_] (throw (js/Error. "Unexpected PDF request")))
+                                ([_ _] (js/Promise.resolve (node-fetch/Response. "<html>not a PDF</html>" #js {:status 200})))))
+                        (-> (preview/cached-pdf+ "https://example.org/report.pdf" (str @root "/invalid.pdf"))
+                            (.then (fn [_] (is false "HTML must not be cached as a PDF")))
+                            (.catch (fn [error] (is (= "BEU download is not a PDF" (ex-message error))))))))
+               (.catch (fn [error] (is false (str "PDF preparation: " (.-stack error)))))
+               (.finally (fn [] (set! http/raw-request+ original) (done)))))))
 
 (deftest programmatic-source-composition
   (let [plan (source-preview/text-plan source-report limits)]
@@ -473,7 +787,7 @@
   (async done
          (let [originals [ai/request+ bot/prepare-report+ bot/env
                           bot/newest-report-ids-on-masto+ bot/newest-report-ids-on-bsky+
-                          beu/fetch-reports+ beu/fetch-reports-details+ draft/mastodon-limits+
+                          beu/discover-reports+ beu/fetch-reports-details+ draft/mastodon-limits+
                           mastodon/upload-media+ mastodon/post+ bsky/upload-media+
                           bsky/get-access-token+ bsky/post+]
                original-key (.. js/process -env -OPENAI_API_KEY)
@@ -490,16 +804,18 @@
            (set! bot/newest-report-ids-on-masto+ #(js/Promise.resolve #{}))
            (set! bot/newest-report-ids-on-bsky+
                  #(js/Promise.resolve (if (= :masto-only @scenario) #{(:report-id report)} #{})))
-           (set! beu/fetch-reports+
-                 (fn [report-type]
-                   (js/Promise.resolve
-                    (if (and (= report-type "Untersuchungsbericht") (not= :none @scenario))
-                      (cond-> [(assoc report :pdf-path (str @root "/source.pdf"))]
-                        (= :invalid @scenario)
-                        (conj (assoc report :pdf-path (str @root "/source.pdf")
-                                     :report-id "[id:9876543210]")))
-                      []))))
-           (set! beu/fetch-reports-details+ #(js/Promise.resolve %))
+           (set! beu/discover-reports+
+                 (fn
+                   ([]
+                    (js/Promise.resolve
+                     (if (not= :none @scenario)
+                       (cond-> [(assoc report :pdf-path (str @root "/source.pdf"))]
+                         (= :invalid @scenario)
+                         (conj (assoc report :pdf-path (str @root "/source.pdf")
+                                      :report-id "[id:9876543210]")))
+                       [])))
+                   ([_ _] (throw (js/Error. "Unexpected discovery arguments")))))
+           (set! beu/fetch-reports-details+ (fn [_] (throw (js/Error. "Production must not fetch report detail pages"))))
            (set! draft/mastodon-limits+ (fn [_] (js/Promise.resolve test-limits)))
            (set! bot/prepare-report+
                  (fn [report limits opts]
@@ -630,7 +946,7 @@
                              (set! bot/env env)
                              (set! bot/newest-report-ids-on-masto+ masto-ids)
                              (set! bot/newest-report-ids-on-bsky+ bsky-ids)
-                             (set! beu/fetch-reports+ fetch-reports)
+                             (set! beu/discover-reports+ fetch-reports)
                              (set! beu/fetch-reports-details+ fetch-details)
                              (set! draft/mastodon-limits+ get-limits)
                              (set! mastodon/upload-media+ masto-upload)

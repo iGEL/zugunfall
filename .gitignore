@@ -17,6 +17,9 @@ public/js
 /reports/source-preview/
 
 /reports/text-repair/
+/reports/beu-discovery.json*
 /scripts/__pycache__/
 
 /.venv-pdf/
+
+/reports/beu-http-state.json*
