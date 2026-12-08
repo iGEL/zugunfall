@@ -454,6 +454,31 @@
 (def source-report
   (assoc report :pages [{:page 1 :text "1.1 Kurzbeschreibung des Ereignisses\nEin Zug entgleiste in Teststadt.\n1.2 Folgen\nNiemand wurde verletzt.\n1.3 Ursachen\nAndere Details."}]))
 
+(deftest mastodon-keeps-widely-spaced-words-on-one-line
+  (async done
+         (-> (fs/mkdtemp "/tmp/zugunfall-layout-")
+             (.then (fn [directory]
+                      (let [path (str directory "/input.pdf")]
+                        (-> (fs/writeFile path (sample-pdf ["1.1 Kurzbeschreibung des Ereignisses"
+                                                           "Ein     Zug     hielt     an."
+                                                           ""
+                                                           "Der Bahnhof war gesperrt."
+                                                           "1.2 Folgen"
+                                                           "Niemand wurde verletzt."
+                                                           "1.3 Ursachen"
+                                                           "Andere Details."]))
+                            (.then #(source-preview/prepare+ (assoc report :pdf-path path) directory))))))
+             (.then (fn [prepared]
+                      (let [original (-> prepared :pages first :text)
+                            plan (source-preview/text-plan prepared limits)]
+                        (is (str/includes? original "Ein\n\nZug"))
+                        (is (= "Ein Zug hielt an.\n\nDer Bahnhof war gesperrt."
+                               (sections/prose (-> plan :summary :text))))
+                        (is (str/includes? (:mastodon plan) "\n\nNiemand wurde verletzt."))
+                        (is (not (str/includes? (:mastodon plan) "Andere Details."))))))
+             (.catch #(is false (str %)))
+             (.finally done))))
+
 (deftest pdf-date-preparation-and-download-cache
   (async done
          (let [original http/raw-request+ root (atom nil) requests (atom 0)

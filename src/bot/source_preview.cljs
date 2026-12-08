@@ -41,16 +41,38 @@
                 (throw (ex-info (str "PDF text repair failed. Run npm run setup:pdf, or set PDF_REPAIR_PYTHON. "
                                      (or (ex-message error) (.-message error))) {}))))))
 
+(defn add-mastodon-sections+ [report]
+  (-> (pdf/exec+ "/usr/bin/pdftotext" "-layout" (:repaired-pdf-path report) "-")
+      (.then (fn [{:keys [stdout]}]
+               (let [pages (map-indexed (fn [idx text] {:page (inc idx) :text (sections/page-text text)})
+                                        (str/split stdout #"\f"))
+                     layout (sections/extract-clean (assoc report :pages pages))
+                     reading-order (sections/extract-clean report)
+                     words #(some-> % :text (str/replace #"\s+" " ") str/trim)]
+                 (assoc report :mastodon-sections
+                        (mapv (fn [original formatted]
+                                ;; Accept layout changes only where the section still
+                                ;; contains the same words in the same order.
+                                (if (and (= (:pages original) (:pages formatted))
+                                         (= (words original) (words formatted)))
+                                  formatted
+                                  original))
+                              reading-order layout)))))))
+
+(defn mastodon-sections [report]
+  (or (:mastodon-sections report) (sections/extract-clean report)))
+
 (defn prepare+ [report directory]
   (-> (preview/prepare-pdf+ report directory)
       (.then #(repair+ % directory))
+      (.then add-mastodon-sections+)
       (.then pdf/add-event-date)
       (.then report/add-post)))
 
 (defn text-plan
   ([report limits] (text-plan report limits false))
   ([report limits image-review?]
-   (let [[summary consequences] (sections/extract-clean report)
+   (let [[summary consequences] (mastodon-sections report)
          title (ai/headline report)
          tags (-> report :post :tags)
          bluesky (draft/fit-post :bluesky title report tags limits)
@@ -204,7 +226,8 @@
 (defn cache-key [report limits opts]
   (let [base [version selection-schema shortening-schema shortening-instructions
               (selection-instructions report limits) (:model opts) limits
-              (select-keys report [:pages :post :report-overview-uri :report-id]) (:pdf-content-hash report)]]
+              (select-keys report [:pages :mastodon-sections :post :report-overview-uri :report-id])
+              (:pdf-content-hash report)]]
     (sha1/sha1-sum (pr-str (if (= :roles (:image-policy opts))
                              [base :roles images/version images/schema images/verification-schema images/verification-instructions (images/instructions report)]
                              base)))))

@@ -255,9 +255,9 @@
         baseline (pdf/select-interesting-pages+ prepared)]
     (-> (render-comparison+ baseline proposed)
         (.then (fn [[baseline proposed]]
-                 (let [comparison {:source-sections (sections/extract-clean prepared)
+                 (let [comparison {:source-sections (source-preview/mastodon-sections prepared)
                                    :raw-source-sections (sections/extract (assoc prepared :pages (:raw-pages prepared)))
-                                   :report (dissoc prepared :pages :raw-pages) :model (:model opts)
+                                   :report (dissoc prepared :pages :raw-pages :mastodon-sections) :model (:model opts)
                                    :accepted? false :validation-errors errors :limits limits
                                    :usage (:usage generated) :attempt-usages (:attempt-usages generated)
                                    :baseline {:posts (original-posts prepared limits)
@@ -287,9 +287,9 @@
                                                     (selected-pages prepared (:pages result)))]
                                 (-> (render-comparison+ baseline proposed)
                                     (.then (fn [[baseline proposed]]
-                                             (let [comparison {:source-sections (sections/extract-clean prepared)
+                                             (let [comparison {:source-sections (source-preview/mastodon-sections prepared)
                                                                :raw-source-sections (sections/extract (assoc prepared :pages (:raw-pages prepared)))
-                                                               :report (dissoc prepared :pages :raw-pages)
+                                                               :report (dissoc prepared :pages :raw-pages :mastodon-sections)
                                                                :model (:model opts) :cached? cached? :accepted? true
                                                                :limits limits :usage usage :attempt-usages attempt-usages
                                                                :response-id response-id :text-policy text-policy :text-accepted? (not (:missing-source? text-policy)) :image-candidates image-candidates

@@ -62,7 +62,7 @@
                                           :interesting-pages (preview/selected-pages prepared (:pages result))))
                                   (.then (fn [ready]
                                            (-> (preview/write-json+ (str directory "/publishing.json")
-                                                                    {:report (dissoc ready :pages :raw-pages)
+                                                                    {:report (dissoc ready :pages :raw-pages :mastodon-sections)
                                                                      :generation generated
                                                                      :model (:model opts)})
                                                (.then (constantly ready))))))))))))))
