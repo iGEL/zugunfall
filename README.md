@@ -42,8 +42,10 @@ Run `docker start zugunfall`
 
 Publishing and previews use the same text and image pipeline: programmatic headlines,
 repaired event descriptions and optional “Folgen”, repaired full-page image alt
-text, and AI image selection. AI shortens Mastodon text only when the complete
-post still exceeds the instance limit after optional hashtags are removed.
+text, and AI image selection. If a Mastodon draft exceeds the instance limit
+after optional hashtags are removed, the bot first shortens known explicit
+long form and abbreviation pairs using BEU glossary entries. If it still exceeds
+the limit, AI removes redundant wording before cutting details.
 Bluesky uses the headline plus link, optional hashtags and report ID.
 
 For a local build, with the social-network credentials configured:
@@ -167,7 +169,9 @@ event date and place. Bluesky uses only the headline plus link, optional tags an
 report ID. Mastodon copies the repaired event description. When description plus
 consequences total at most 1,500 graphemes and fit the complete status budget,
 “Folgen” is added as a separate paragraph. Longer descriptions remain complete if
-they fit. Optional tags are removed before requesting shortening.
+they fit. Optional tags are removed before shortening. The bot keeps the
+abbreviation in explicit pairs such as `InterCityExpress (ICE)` when the glossary
+confirms the expansion. AI is used for text only if the result still needs shortening.
 
 AI is always used for image selection and visual descriptions. Both publishing
 and previews use the same `summary`, `photo`, `map`, and page `descriptions` schema,

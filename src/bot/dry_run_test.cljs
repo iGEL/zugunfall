@@ -536,6 +536,36 @@
   (is (thrown? js/Error (source-preview/text-plan report limits)))
   (is (= "offen und m² ①" (sections/prose "oﬀen\nund m² ①"))))
 
+(deftest shorten-mastodon-with-beu-abbreviations
+  (let [source "Am Bahnübergang (BÜ) prallte der InterCityExpress (ICE) auf einen Personenkraftwagen (Pkw)."
+        shorter "Am BÜ prallte der ICE auf einen Pkw."
+        original (assoc report :pages [{:page 1 :text (str "1.1 Kurzbeschreibung des Ereignisses\n" source)}])
+        fit-at (fn [text]
+                 (assoc limits :max_characters
+                        (:length (draft/compose :mastodon (str (ai/headline report) "\n\n" text) report [] limits))))
+        full-plan (source-preview/text-plan original (fit-at source))
+        short-plan (source-preview/text-plan original (fit-at shorter))
+        ai-plan (source-preview/text-plan original (update (fit-at shorter) :max_characters dec))]
+    (is (= source (:source-text full-plan)))
+    (is (not (:abbreviations-used? full-plan)))
+    (is (= shorter (:source-text short-plan) (:source-text ai-plan)))
+    (is (:abbreviations-used? short-plan))
+    (is (not (:needs-shortening? short-plan)))
+    (is (:needs-shortening? ai-plan))
+    (is (= (:bluesky full-plan) (:bluesky short-plan)))
+    (let [with-consequences (update-in original [:pages 0 :text] str "\n1.2 Folgen\nNiemand wurde verletzt.")
+          combined (str shorter "\n\nNiemand wurde verletzt.")
+          plan (source-preview/text-plan with-consequences (fit-at combined))]
+      (is (:included-consequences? plan))
+      (is (= combined (:source-text plan)))))
+  (let [body (str "Langsamfahrstelle (La) und Zusammenstellung der vorübergehenden Langsamfahrstellen "
+                  "und anderen Besonderheiten (La). Hauptbahnhof; Großbahnhof (Bf); "
+                  "Bahnhof (BF); Bahnhof (HP); Fehlerstufe (FS). Global System for Mobile Communications Rail (GSM‐R).")
+        input (assoc report :pages [{:page 1 :text (str "1.1 Kurzbeschreibung des Ereignisses\n" body)}])]
+    (is (= (str "La und La. Hauptbahnhof; Großbahnhof (Bf); "
+                "Bahnhof (BF); Bahnhof (HP); FS. GSM‐R.")
+           (:source-text (source-preview/text-plan input (assoc limits :max_characters 200)))))))
+
 (deftest image-selection-validation
   (is (empty? (source-preview/selection-errors {:pages (:pages result)} report limits)))
   (doseq [pages [[] [(assoc (first (:pages result)) :page 99)]
@@ -619,6 +649,7 @@
                old-key (.. js/process -env -OPENAI_API_KEY)
                calls (atom [])
                long-report (assoc source-report :pages [{:page 1 :text (str "1.1 Kurzbeschreibung des Ereignisses\n"
+                                                                            "Der InterCityExpress (ICE) entgleiste. "
                                                                             (str/join (repeat 100 "Ein Zug entgleiste in Teststadt. "))
                                                                             "\n1.2 Folgen\nNiemand wurde verletzt.")}])]
            (set! (.. js/process -env -OPENAI_API_KEY) "offline-key")
@@ -641,6 +672,7 @@
                         (is (= ["shorten_source" "shorten_source" "select_report_images"]
                                (mapv #(-> % :text :format :name) @calls)))
                         (is (= "input_text" (-> @calls first :input first :content first :type)))
+                        (is (str/starts-with? (-> @calls first :input first :content first :text) "Der ICE entgleiste."))
                         (is (= (ai/headline report) (-> generated :result :bluesky)))
                         (is (= :shortened (-> generated :text-policy :mode)))
                         (is (every? :fits? (vals (:posts generated))))))

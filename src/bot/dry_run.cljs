@@ -200,8 +200,10 @@
        (when (:missing-source? text-policy)
          "<p class=\"error\">No event-description section was detected. Mastodon shows only the headline for image review; this is not a publishable text draft.</p>")
        (when text-policy
-         (str "<p>Text: " (if (= "shortened" (name (:mode text-policy))) "AI shortened because the original exceeded the platform limit"
-                              "copied programmatically from the repaired source")
+         (str "<p>Text: " (case (name (:mode text-policy))
+                             "shortened" "AI shortened because the source still exceeded the platform limit"
+                             "abbreviated" "shortened using abbreviations from the BEU glossaries"
+                             "copied programmatically from the repaired source")
               ". Folgen: " (if (:included-consequences? text-policy) "included" "omitted") ".</p>"))
        "<main><section><h2>Original programmatic baseline</h2><p>Original template with the full URL, before link shortening.</p>"
        (str/join (map (fn [[platform post]] (post-html platform post)) (:posts baseline)))
