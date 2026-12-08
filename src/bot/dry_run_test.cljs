@@ -399,10 +399,14 @@
         illustrated (first (dry/selected-pages pdf-report [{:page 1 :reason "Gleisplan"
                                                             :image-description (str "  " description "  ")
                                                             :text "AI transcription" :alt "AI full alt"}]))
-        expected (str "Bildbeschreibung:\n" description "\n\nText der Seite:\n" text)]
+        disclosure "Die Beschreibung des Bildes oder der Bilder wurde per KI generiert. Der Text wurde aus dem PDF extrahiert"
+        expected (str "Bildbeschreibung:\n" description "\n\nText der Seite:\n" text "\n\n" disclosure)
+        trimmed (mastodon/shortened-description (:alt illustrated) 300)]
     (is (= description (:image-description illustrated)))
     (is (= text (:text illustrated)))
     (is (= expected (:alt illustrated)))
+    (is (= 300 (.-length (js/Array.from trimmed))))
+    (is (= (str (subs expected 0 299) "…") trimmed))
     (is (= text (:alt (first (dry/selected-pages pdf-report [{:page 1 :reason "Text" :image-description "  "}])))))
     (let [html (dry/page-html (assoc illustrated :image-path "report.pdf-1.png"))]
       (is (str/includes? html (str "alt=\"" (dry/escape-html expected) "\"")))

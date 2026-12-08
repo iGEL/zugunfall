@@ -57,7 +57,8 @@
                               (str/trim (:image-description selection)) "")
                 alt (if (str/blank? description)
                       (:text page)
-                      (str "Bildbeschreibung:\n" description "\n\nText der Seite:\n" (:text page)))]
+                      (str "Bildbeschreibung:\n" description "\n\nText der Seite:\n" (:text page)
+                           "\n\nDie Beschreibung des Bildes oder der Bilder wurde per KI generiert. Der Text wurde aus dem PDF extrahiert"))]
             (merge page (select-keys selection [:page :reason :roles :focus])
                    {:image-description description :alt alt})))
         selections))

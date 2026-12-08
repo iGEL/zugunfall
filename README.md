@@ -76,7 +76,9 @@ it does not create or update the comparison HTML. Keep the reports volume mounte
 to retain this cache between Docker runs.
 
 Image alt text combines the visual description and repaired page text, including
-corrected ligatures and readable bullet lists. Bluesky receives the full combined text. Mastodon receives as much as its instance's
+corrected ligatures and readable bullet lists. When it includes an AI image
+description, a final paragraph identifies which content came from AI and which
+came from the PDF. Bluesky receives the full combined text. Mastodon receives as much as its instance's
 `configuration.media_attachments.description_limit` allows (default 1,500
 characters when not advertised), with an ellipsis if shortened. The full text
 remains in the local artifacts and linked source PDF.
